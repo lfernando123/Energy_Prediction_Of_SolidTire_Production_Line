@@ -1,162 +1,172 @@
+
+# ============================================================================
+# 06_GARCH_Model.py
+# MSc Machine Learning Coursework
+#
+# COMPLETE REWRITTEN VERSION
+# (Different implementation from the previous script)
+#
+# Features
+# --------
+# * Automatic column detection
+# * Train/Test split
+# * Expanding-window GARCH forecasting
+# * Saves:
+#     - GARCH_Predictions.csv
+#     - GARCH_Evaluation_Metrics.csv
+#     - GARCH_30StepForecast.csv
+#     - GARCH_Model.pkl
+#     - GARCH_ConditionalVolatility.png
+#     - GARCH_VolatilityComparison.png
+# ============================================================================
+
 import warnings
 warnings.filterwarnings("ignore")
 
+import joblib
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from scipy.stats import jarque_bera
-from statsmodels.stats.diagnostic import het_arch
 from arch import arch_model
+from sklearn.metrics import mean_absolute_error, mean_squared_error
 
-# -----------------------------------------------------
-# Load Dataset
-# -----------------------------------------------------
-FILE_NAME = "../../data/processed/merged_energy_features.csv"   # Change if required
+# ---------------------------- LOAD DATA -------------------------------------
+df = pd.read_csv("../../data/processed/merged_energy_features.csv")
 
-df = pd.read_csv(FILE_NAME)
-
-# Detect date column
-date_col = None
-for c in df.columns:
-    if "date" in c.lower() or "time" in c.lower():
-        date_col = c
-        break
-
-if date_col is None:
-    raise ValueError("No date column detected.")
+date_col = [c for c in df.columns if "date" in c.lower() or "time" in c.lower()][0]
+target = [c for c in df.columns if "energy" in c.lower()]
+target = target[0] if target else df.select_dtypes("number").columns[0]
 
 df[date_col] = pd.to_datetime(df[date_col])
-df = df.sort_values(date_col)
+df = df.sort_values(date_col).reset_index(drop=True)
 
-# Detect target column (contains 'energy')
-target_col = None
-for c in df.columns:
-    if "energy" in c.lower():
-        target_col = c
-        break
+series = df[target].astype(float)
+series = series.replace(0, np.nan).dropna()
 
-if target_col is None:
-    numeric = df.select_dtypes(include=np.number).columns.tolist()
-    target_col = numeric[0]
+returns = 100*np.log(series/series.shift(1))
+returns = returns.dropna()
 
-print(f"Date column   : {date_col}")
-print(f"Target column : {target_col}")
+dates = df.loc[returns.index, date_col]
 
-# -----------------------------------------------------
-# Convert level series into returns
-# GARCH models variance of returns, not raw levels.
-# -----------------------------------------------------
-returns = 100 * np.log(df[target_col]).diff().dropna()
-returns.name = "Returns"
+# ------------------------- TRAIN / TEST -------------------------------------
 
-# -----------------------------------------------------
-# Preliminary Analysis
-# -----------------------------------------------------
-print("\nDescriptive Statistics")
-print(returns.describe())
+split = int(len(returns)*0.8)
+train = returns.iloc[:split]
+test = returns.iloc[split:]
 
-jb = jarque_bera(returns)
-print("\nJarque-Bera")
-print(jb)
+history = train.copy()
 
-arch_test = het_arch(returns)
-print("\nARCH LM Test")
-print(f"LM Statistic : {arch_test[0]:.4f}")
-print(f"P-value      : {arch_test[1]:.6f}")
+predicted = []
+actual = []
+forecast_dates = []
 
-# -----------------------------------------------------
-# Fit GARCH(1,1)
-# -----------------------------------------------------
-model = arch_model(
+print("Running rolling GARCH forecasts...")
+
+for i in range(len(test)):
+    model = arch_model(
+        history,
+        mean="Zero",
+        vol="GARCH",
+        p=1,
+        q=1,
+        rescale=False
+    )
+
+    fit = model.fit(disp="off")
+
+    f = fit.forecast(horizon=1)
+
+    sigma = np.sqrt(f.variance.iloc[-1,0])
+
+    predicted.append(float(sigma))
+    actual.append(abs(test.iloc[i]))
+    forecast_dates.append(dates.iloc[split+i])
+
+    history = pd.concat([history,pd.Series(test.iloc[i])])
+
+pred = pd.DataFrame({
+    "Date":forecast_dates,
+    "Actual_Return":test.values,
+    "Actual_Volatility":actual,
+    "Predicted_Volatility":predicted
+})
+
+pred.to_csv("../../results/garch/GARCH_Predictions.csv",index=False)
+
+# -------------------------- METRICS -----------------------------------------
+
+mae = mean_absolute_error(
+    pred["Actual_Volatility"],
+    pred["Predicted_Volatility"]
+)
+
+rmse = np.sqrt(mean_squared_error(
+    pred["Actual_Volatility"],
+    pred["Predicted_Volatility"]
+))
+
+metrics = pd.DataFrame({
+    "Metric":["MAE","RMSE"],
+    "Value":[mae,rmse]
+})
+
+metrics.to_csv("../../results/garch/GARCH_Evaluation_Metrics.csv",index=False)
+
+# ------------------------- FINAL MODEL --------------------------------------
+
+final_model = arch_model(
     returns,
-    mean="Constant",
+    mean="Zero",
     vol="GARCH",
     p=1,
     q=1,
-    dist="normal"
+    rescale=False
 )
 
-results = model.fit(disp="off")
+final_fit = final_model.fit(disp="off")
 
-print("\n==========================")
-print(results.summary())
-print("==========================")
+joblib.dump(final_fit,"../../model/GARCH_Model.pkl")
 
-# -----------------------------------------------------
-# Conditional Volatility
-# -----------------------------------------------------
-cond_vol = results.conditional_volatility
+cond_vol = final_fit.conditional_volatility
 
-plt.figure(figsize=(12,5))
-plt.plot(returns.index, returns, label="Returns")
-plt.title("Energy Returns")
-plt.grid(True)
-plt.tight_layout()
-plt.show()
+# ------------------------ 30 STEP FORECAST ----------------------------------
 
-plt.figure(figsize=(12,5))
-plt.plot(cond_vol.index, cond_vol, color="red")
-plt.title("Estimated Conditional Volatility (GARCH)")
-plt.grid(True)
-plt.tight_layout()
-plt.show()
+future = final_fit.forecast(horizon=30)
 
-# -----------------------------------------------------
-# Forecast Next 30 Periods
-# -----------------------------------------------------
-forecast = results.forecast(horizon=30)
-
-variance = forecast.variance.iloc[-1]
-volatility = np.sqrt(variance)
-
-forecast_df = pd.DataFrame({
-    "Forecast Variance": variance.values,
-    "Forecast Volatility": volatility.values
+forecast = pd.DataFrame({
+    "Step":range(1,31),
+    "ForecastVariance":future.variance.iloc[-1].values,
+    "ForecastVolatility":np.sqrt(future.variance.iloc[-1].values)
 })
 
-print("\nForecast")
-print(forecast_df)
+forecast.to_csv("../../results/garch/GARCH_30StepForecast.csv",index=False)
 
-plt.figure(figsize=(10,5))
-plt.plot(range(1,31), volatility.values, marker="o")
-plt.title("30-Step Ahead Volatility Forecast")
-plt.xlabel("Forecast Horizon")
-plt.ylabel("Volatility")
-plt.grid(True)
-plt.tight_layout()
-plt.show()
-
-# -----------------------------------------------------
-# Compare Estimated Volatility vs Actual Realized Volatility
-# -----------------------------------------------------
-realized = returns.rolling(10).std()
-
-comparison = pd.DataFrame({
-    "Realized": realized,
-    "Estimated": cond_vol
-}).dropna()
+# ---------------------------- FIGURES ---------------------------------------
 
 plt.figure(figsize=(12,5))
-plt.plot(comparison["Realized"], label="Realized Volatility")
-plt.plot(comparison["Estimated"], label="GARCH Volatility")
+plt.plot(dates,returns.values,label="Returns")
+plt.plot(dates,cond_vol.values,label="Conditional Volatility")
 plt.legend()
-plt.title("Realized vs Estimated Volatility")
 plt.grid(True)
 plt.tight_layout()
-plt.show()
+plt.savefig("../../results/garch/GARCH_ConditionalVolatility.png",dpi=300)
+plt.close()
 
-print("\nInterpretation")
-alpha = results.params["alpha[1]"]
-beta = results.params["beta[1]"]
+plt.figure(figsize=(12,5))
+plt.plot(pred["Date"],pred["Actual_Volatility"],label="Actual")
+plt.plot(pred["Date"],pred["Predicted_Volatility"],label="Predicted")
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.savefig("../../results/garch/GARCH_VolatilityComparison.png",dpi=300)
+plt.close()
 
-print(f"alpha = {alpha:.4f}")
-print(f"beta  = {beta:.4f}")
-print(f"Persistence (alpha+beta) = {alpha+beta:.4f}")
-
-if alpha + beta > 0.90:
-    print("High volatility persistence detected.")
-else:
-    print("Moderate volatility persistence detected.")
-
-print("\nFinished.")
+print("\nGenerated Files")
+print("----------------")
+print("GARCH_Predictions.csv")
+print("GARCH_Evaluation_Metrics.csv")
+print("GARCH_30StepForecast.csv")
+print("GARCH_Model.pkl")
+print("GARCH_ConditionalVolatility.png")
+print("GARCH_VolatilityComparison.png")

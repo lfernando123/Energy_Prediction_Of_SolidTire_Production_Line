@@ -1,0 +1,32 @@
+MODEL COMPARISON REPORT
+
+============================================================
+
+Summary of forecasting models:
+
+       MAE       RMSE        MAPE        R2       Bias  ExplainedVariance   Model  Rank
+222.474524 304.712407    3.818321  0.899263  -8.051048           0.899334 XGBoost   6.0
+678.346764 898.161347   12.383891 -0.000117  -9.535410          -0.000004   ARIMA  10.0
+ 31.561125  36.370107 1727.168714 -1.328145 -27.908250           0.042693   GARCH  10.0
+714.334282 907.954526   12.485094 -0.048271 240.685716           0.025391    LSTM  14.0
+
+
+Statistical Tests
+
+Empty DataFrame
+Columns: [Model1, Model2, DM Statistic, DM p, Paired t, t p, Wilcoxon, Wilcoxon p]
+Index: []
+
+
+Interpretation:
+
+ARIMA captures linear temporal structures but may struggle with nonlinear dynamics.
+LSTM models complex sequential dependencies but requires more data and computational resources.
+XGBoost efficiently models nonlinear relationships and feature interactions while remaining interpretable.
+Lower MAE, RMSE and MAPE indicate smaller forecast errors, whereas higher R² and explained variance indicate better predictive performance.
+Paired statistical tests evaluate whether observed performance differences are statistically significant.
+
+The best performing model was XGBoost because it achieved the most favourable combination of error metrics and goodness-of-fit.
+The weakest model was LSTM.
+
+Future work may include Transformer-based forecasting, hybrid ARIMA-LSTM models, probabilistic forecasting and extensive hyperparameter optimisation.
